@@ -798,6 +798,7 @@
   <aside class="music-panel" id="music-panel" aria-hidden="true" aria-label="Music controls">
     <div class="music-head"><span>Acid Radio</span><button class="music-close" aria-label="Close music controls">×</button></div>
     <div class="music-row">
+      <button id="music-play" class="music-mute" type="button" aria-label="Play" title="Play / Pause">▶</button>
       <button id="music-mute" class="music-mute" type="button" aria-pressed="false" aria-label="Mute">🔊</button>
       <input id="music-volume" type="range" min="0" max="100" value="40" aria-label="Volume">
     </div>
@@ -808,17 +809,26 @@
     var toggle = document.getElementById('music-toggle');
     var panel = document.getElementById('music-panel');
     var closeBtn = panel.querySelector('.music-close');
+    var playBtn = document.getElementById('music-play');
     var muteBtn = document.getElementById('music-mute');
     var volume = document.getElementById('music-volume');
+    function noop(){}
+
+    // En iPhone/iPad (y algunos Android) audio.volume no se puede cambiar: ahí el slider no sirve y se oculta
+    var canVolume = (function(){
+      try { var o = audio.volume; audio.volume = 0.5; var ok = Math.abs(audio.volume - 0.5) < 0.01; audio.volume = o; return ok; }
+      catch (e) { return false; }
+    })();
+    if (!canVolume) volume.style.display = 'none';
 
     var savedVol = parseFloat(localStorage.getItem('acid-music-volume'));
     var savedMuted = localStorage.getItem('acid-music-muted');
     if (isNaN(savedVol) || savedVol < 0 || savedVol > 1) savedVol = 0.4;
     var lastVol = savedVol > 0 ? savedVol : 0.4;
-    audio.volume = savedVol;
+    if (canVolume) audio.volume = savedVol;
     audio.muted = savedMuted === '1';
 
-    function isSilent(){ return audio.muted || audio.volume === 0; }
+    function isSilent(){ return audio.muted || (canVolume && audio.volume === 0); }
 
     // Mantiene botón, icono y slider siempre coherentes entre sí
     function syncUI(){
@@ -828,13 +838,49 @@
       muteBtn.textContent = isSilent() ? '🔇' : '🔊';
       muteBtn.setAttribute('aria-pressed', isSilent() ? 'true' : 'false');
     }
-    syncUI();
+    function syncPlay(){
+      playBtn.textContent = audio.paused ? '▶' : '⏸';
+      playBtn.setAttribute('aria-label', audio.paused ? 'Play' : 'Pause');
+      playBtn.setAttribute('aria-pressed', audio.paused ? 'false' : 'true');
+    }
+    syncUI(); syncPlay();
 
-    function tryPlay(){ audio.play().catch(function(){}); }
+    // ---- Reproducción: la pausa del usuario (botón, notificación o pantalla de bloqueo) siempre se respeta ----
+    var userPaused = false;   // el usuario pausó: nada reanuda la música solo
+    var selfPause = false;    // pausa hecha por la página (pestaña oculta), no por el usuario
+    var resumeOnShow = false;
+    var autoEvents = ['click', 'touchend', 'keydown'];
+
+    function removeAuto(){ autoEvents.forEach(function(e){ document.removeEventListener(e, tryPlay); }); }
+    function tryPlay(){
+      if (userPaused) { removeAuto(); return; }
+      var p = audio.play();
+      if (p && p.then) p.then(removeAuto).catch(noop); else removeAuto();
+    }
     window.addEventListener('load', function(){ setTimeout(tryPlay, 1500); });
-    ['click','keydown','touchstart'].forEach(function(evt){
-      document.addEventListener(evt, tryPlay, { once: true });
+    autoEvents.forEach(function(e){ document.addEventListener(e, tryPlay); });   // el primer toque/clic válido inicia la música
+
+    audio.addEventListener('play', function(){ userPaused = false; syncPlay(); });
+    audio.addEventListener('pause', function(){
+      if (selfPause) selfPause = false; else { userPaused = true; removeAuto(); }
+      syncPlay();
     });
+
+    playBtn.addEventListener('click', function(e){
+      e.stopPropagation();
+      if (audio.paused) { userPaused = false; audio.play().catch(noop); }
+      else audio.pause();
+    });
+
+    // La música se detiene al salir de la pestaña / bloquear la pantalla y vuelve al regresar (si no la habías pausado)
+    function hide(){
+      if (!audio.paused) { selfPause = true; resumeOnShow = true; audio.pause(); }
+    }
+    document.addEventListener('visibilitychange', function(){
+      if (document.hidden) hide();
+      else if (resumeOnShow) { resumeOnShow = false; if (!userPaused) audio.play().catch(noop); }
+    });
+    window.addEventListener('pagehide', hide);
 
     toggle.addEventListener('click', function(){
       var open = panel.classList.toggle('open');
@@ -849,7 +895,7 @@
     muteBtn.addEventListener('click', function(){
       if (isSilent()) {
         audio.muted = false;
-        if (audio.volume === 0) audio.volume = lastVol;   // desmutear devuelve el volumen anterior
+        if (canVolume && audio.volume === 0) audio.volume = lastVol;   // desmutear devuelve el volumen anterior
       } else {
         audio.muted = true;
       }
